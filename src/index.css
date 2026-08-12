@@ -1,0 +1,20 @@
+@import "tailwindcss";
+
+@layer base {
+  html, body, button, input, select, textarea {
+    font-family: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, system-ui, Roboto, "Helvetica Neue", "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+  }
+}
+
+.gold-accent-line {
+  position: relative;
+}
+.gold-accent-line::before {
+  content: '';
+  display: block;
+  width: 28px;
+  height: 2px;
+  background-color: #d97706; /* amber-600 */
+  margin-bottom: 8px;
+}
+

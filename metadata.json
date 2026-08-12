@@ -1,0 +1,6 @@
+{
+  "name": "AI 회차 편성 전문가",
+  "description": "대학 소규모 집단상담 프로그램 운영 지원을 위한 AI 회차 자동 편성 및 2단계 신청/대기 관리 기반 앱",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
