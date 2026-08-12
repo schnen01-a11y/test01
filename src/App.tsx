@@ -362,31 +362,92 @@ export default function App() {
       return;
     }
 
-    // Call server chat API
+    // Call server chat API or client direct fallback
     try {
-      const res = await fetch('/api/schedule/chat', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-gemini-api-key': userApiKey || '',
-        },
-        body: JSON.stringify({
-          message: text,
-          currentInput: input,
-          currentSchedule: schedule,
-          userApiKey: userApiKey || '',
-        }),
-      });
+      let aiReply = '';
 
-      const data = await res.json();
-      const aiReply = data.reply || '요청하신 내용을 확인하였습니다.';
+      // 1. Try Server API first
+      try {
+        const res = await fetch('/api/schedule/chat', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-gemini-api-key': userApiKey || '',
+          },
+          body: JSON.stringify({
+            message: text,
+            currentInput: input,
+            currentSchedule: schedule,
+            userApiKey: userApiKey || '',
+          }),
+        });
+
+        if (res.ok) {
+          const contentType = res.headers.get('content-type') || '';
+          if (contentType.includes('application/json')) {
+            const data = await res.json();
+            if (data.reply) {
+              aiReply = data.reply;
+            }
+          }
+        }
+      } catch (serverErr) {
+        // Server endpoint not reachable on Vercel static deployment
+      }
+
+      // 2. Client Direct REST API Fallback (for Vercel static host)
+      if (!aiReply && userApiKey) {
+        const systemInstruction = `
+너는 대학의 소규모 집단상담 프로그램 운영을 지원하는 「AI 회차 편성 전문가」다.
+담당자가 질문하거나 편성을 수정해달라고 할 때, 지정된 규칙을 준수하여 명확하고 정중하게 한국어로 응답하라.
+`;
+        const contextPrompt = `
+[현재 입력 조건]
+- 운영건명: ${input?.title || '미지정'}
+- 운영일수: ${input?.days || 3}일
+- 시간대: ${input?.timeSlots?.join(', ') || '10:00, 13:00, 15:00'}
+- 동시 운영 수: ${input?.concurrencyMode === 'common' ? input.commonConcurrency : JSON.stringify(input?.customConcurrency)}개
+- 프로그램: ${input?.programs?.map((p) => `${p.name}(${p.code})`).join(', ') || 'A, B, C, D'}
+
+[담당자 메시지]
+${text}
+`;
+
+        const modelsToTry = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+        for (const modelName of modelsToTry) {
+          try {
+            const clientRes = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(userApiKey)}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  contents: [{ parts: [{ text: contextPrompt }] }],
+                  systemInstruction: { parts: [{ text: systemInstruction }] },
+                }),
+              }
+            );
+
+            if (clientRes.ok) {
+              const clientData = await clientRes.json();
+              const candidateText = clientData?.candidates?.[0]?.content?.parts?.[0]?.text;
+              if (candidateText) {
+                aiReply = candidateText;
+                break;
+              }
+            }
+          } catch (e) {
+            // try next model
+          }
+        }
+      }
 
       setChatMessages((prev) => [
         ...prev,
         {
           id: `ai-${Date.now()}`,
           sender: 'assistant',
-          text: aiReply,
+          text: aiReply || '요청하신 내용을 확인하였습니다. 추가 수정이나 질문이 필요하시면 언제든 말씀해 주세요.',
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         },
       ]);

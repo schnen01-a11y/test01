@@ -68,24 +68,48 @@ app.post('/api/schedule/update-slot', (req, res) => {
 
 // Helper for Korean Gemini Error Mapping
 function getKoreanGeminiErrorMsg(err: any): string {
-  const errMsg = err?.message || String(err || '');
+  const errMsg = typeof err === 'string' ? err : err?.message || JSON.stringify(err || '');
   if (
     errMsg.includes('API_KEY_INVALID') ||
-    errMsg.includes('400') ||
+    errMsg.includes('API key not valid') ||
+    errMsg.includes('INVALID_KEY') ||
     errMsg.includes('401') ||
     errMsg.includes('403') ||
-    errMsg.includes('API key not valid') ||
-    errMsg.includes('invalid')
+    errMsg.includes('PermissionDenied') ||
+    errMsg.includes('Unauthenticated')
   ) {
     return '유효하지 않은 Gemini API Key입니다. Key 형식을 다시 확인해 주세요.';
   }
-  if (errMsg.includes('429') || errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('quota')) {
+  if (errMsg.includes('429') || errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('quota') || errMsg.includes('QUOTA_EXCEEDED')) {
     return 'Gemini API 요청 한도(Quota)를 초과했습니다. 잠시 후 다시 시도해 주세요.';
   }
-  if (errMsg.includes('FETCH_ERROR') || errMsg.includes('network') || errMsg.includes('ENOTFOUND')) {
+  if (errMsg.includes('FETCH_ERROR') || errMsg.includes('network') || errMsg.includes('ENOTFOUND') || errMsg.includes('Failed to fetch')) {
     return 'Gemini API 서버와의 통신에 실패했습니다. 네트워크 상태를 확인해 주세요.';
   }
   return 'Gemini API 처리 중 오류가 발생했습니다. Key 및 네트워크 상태를 확인해 주세요.';
+}
+
+// Helper to generate content trying standard public Gemini models
+async function generateGeminiContentWithFallback(ai: GoogleGenAI, contents: any, systemInstruction?: string) {
+  const modelsToTry = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-3.6-flash'];
+  let lastError = null;
+
+  for (const model of modelsToTry) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents,
+        config: systemInstruction ? { systemInstruction, temperature: 0.3 } : { temperature: 0.3 },
+      });
+      if (response && response.text) {
+        return response.text;
+      }
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  throw lastError || new Error('Gemini API 응답을 정상적으로 수신하지 못했습니다.');
 }
 
 // 1. Verify Gemini API Key Server Route
@@ -101,34 +125,23 @@ app.post('/api/verify-key', async (req, res) => {
 
     const cleanKey = rawKey.trim();
 
-    // Server-to-Server Verification with Google Gemini API
-    const ai = new GoogleGenAI({
-      apiKey: cleanKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.6-flash',
-      contents: 'Answering verification query with simple text.',
-    });
-
-    if (response && response.text) {
+    // Verify key via official Google AI Studio REST models endpoint (fast, zero quota consumption, model-agnostic)
+    const checkRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}`);
+    
+    if (checkRes.ok) {
       return res.json({
         success: true,
         message: 'Gemini API Key가 성공적으로 검증 및 승인되었습니다.',
       });
-    } else {
-      return res.status(400).json({
-        success: false,
-        error: 'Gemini API 응답을 정상적으로 수신하지 못했습니다.',
-      });
     }
+
+    const errData = await checkRes.json().catch(() => ({}));
+    const userError = getKoreanGeminiErrorMsg(errData?.error || { message: checkRes.statusText });
+    return res.status(400).json({
+      success: false,
+      error: userError,
+    });
   } catch (err: any) {
-    // SECURITY: Never print API Key in server logs
     console.error('Verify Key Error:', err?.name || 'GeminiVerificationError');
     const userError = getKoreanGeminiErrorMsg(err);
     return res.status(400).json({
@@ -146,7 +159,7 @@ app.post('/api/gemini/generate', async (req, res) => {
       return res.status(400).json({ error: 'Gemini API Key 승인이 필요합니다. 랜딩 페이지에서 API Key를 활성화해 주세요.' });
     }
 
-    const { prompt, systemInstruction, model } = req.body;
+    const { prompt, systemInstruction } = req.body;
     if (!prompt) {
       return res.status(400).json({ error: '요청 프롬프트(prompt)가 누락되었습니다.' });
     }
@@ -160,13 +173,8 @@ app.post('/api/gemini/generate', async (req, res) => {
       },
     });
 
-    const response = await ai.models.generateContent({
-      model: model || 'gemini-3.6-flash',
-      contents: prompt,
-      config: systemInstruction ? { systemInstruction } : undefined,
-    });
-
-    return res.json({ text: response.text });
+    const text = await generateGeminiContentWithFallback(ai, prompt, systemInstruction);
+    return res.json({ text });
   } catch (err: any) {
     console.error('Gemini Generate Error:', err?.name || 'GeminiGenerateError');
     return res.status(400).json({ error: getKoreanGeminiErrorMsg(err) });
@@ -228,16 +236,8 @@ app.post('/api/schedule/chat', async (req, res) => {
 ${message}
 `;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.6-flash',
-      contents: contextPrompt,
-      config: {
-        systemInstruction,
-        temperature: 0.3,
-      },
-    });
-
-    return res.json({ reply: response.text || '요청하신 내용을 처리했습니다.' });
+    const text = await generateGeminiContentWithFallback(ai, contextPrompt, systemInstruction);
+    return res.json({ reply: text || '요청하신 내용을 처리했습니다.' });
   } catch (err: any) {
     console.error('Chat API Error:', err?.name || 'ChatApiError');
     return res.status(400).json({ error: getKoreanGeminiErrorMsg(err) });

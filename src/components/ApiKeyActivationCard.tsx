@@ -29,7 +29,8 @@ export const ApiKeyActivationCard: React.FC<ApiKeyActivationCardProps> = ({
   const handleVerifyKey = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
 
-    if (!inputKey.trim()) {
+    const cleanKey = inputKey.trim();
+    if (!cleanKey) {
       setStatusMessage({
         type: 'error',
         text: 'API Key를 입력해 주세요.',
@@ -44,33 +45,75 @@ export const ApiKeyActivationCard: React.FC<ApiKeyActivationCardProps> = ({
     });
 
     try {
-      const response = await fetch('/api/verify-key', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ apiKey: inputKey.trim() }),
-      });
+      let isVerifiedSuccess = false;
+      let errorMsg = '';
 
-      const data = await response.json();
+      // 1. Attempt Server-side Verification Route
+      try {
+        const response = await fetch('/api/verify-key', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ apiKey: cleanKey }),
+        });
 
-      if (response.ok && data.success) {
+        if (response.ok) {
+          const contentType = response.headers.get('content-type') || '';
+          if (contentType.includes('application/json')) {
+            const data = await response.json();
+            if (data.success) {
+              isVerifiedSuccess = true;
+            } else {
+              errorMsg = data.error;
+            }
+          }
+        }
+      } catch (err) {
+        // Server endpoint not available or non-JSON (e.g. Vercel static deployment)
+      }
+
+      // 2. Direct Client-side Verification Fallback (Essential for Vercel / Netlify / Static hosting)
+      if (!isVerifiedSuccess && !errorMsg) {
+        try {
+          const directCheck = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}`
+          );
+
+          if (directCheck.ok) {
+            isVerifiedSuccess = true;
+          } else {
+            const errJson = await directCheck.json().catch(() => ({}));
+            const apiErrMsg = errJson?.error?.message || '';
+            if (
+              apiErrMsg.includes('API key not valid') ||
+              apiErrMsg.includes('INVALID_KEY') ||
+              directCheck.status === 400 ||
+              directCheck.status === 401 ||
+              directCheck.status === 403
+            ) {
+              errorMsg = '유효하지 않은 Gemini API Key입니다. Google AI Studio에서 발급받은 Key 형식을 확인해 주세요.';
+            } else {
+              errorMsg = `Gemini API 검증 오류: ${apiErrMsg || 'API Key를 확인해 주세요.'}`;
+            }
+          }
+        } catch (clientErr) {
+          errorMsg = 'Gemini API 서버 연결 실패: 네트워크 상태를 확인해 주세요.';
+        }
+      }
+
+      if (isVerifiedSuccess) {
         setStatusMessage({
           type: 'success',
-          text: data.message || '✅ Gemini API Key가 성공적으로 검증 및 승인되었습니다!',
+          text: '✅ Gemini API Key가 성공적으로 검증 및 승인되었습니다!',
         });
-        onKeyApproved(inputKey.trim());
+        onKeyApproved(cleanKey);
       } else {
         setStatusMessage({
           type: 'error',
-          text: data.error || '유효하지 않은 Gemini API Key입니다. 다시 확인해 주세요.',
+          text: errorMsg || '유효하지 않은 Gemini API Key입니다. 다시 확인해 주세요.',
         });
       }
-    } catch (err: any) {
-      setStatusMessage({
-        type: 'error',
-        text: '네트워크 연결 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.',
-      });
     } finally {
       setIsVerifying(false);
     }
